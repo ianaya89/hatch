@@ -15,7 +15,8 @@ import (
 const (
 	mdnsService  = "_hatch._tcp"
 	mdnsDomain   = "local."
-	lookupWindow = 8 * time.Second
+	lookupWindow = 15 * time.Second
+	lookupRetry  = time.Second
 )
 
 func instanceName(nameplate int) string { return fmt.Sprintf("hatch-%d", nameplate) }
@@ -31,19 +32,33 @@ type peerAddr struct {
 	host  string
 }
 
+// Wi-Fi drops multicast frames without retrying them, and zeroconf only
+// re-queries after 4s, so a single lost packet used to sink the whole lookup.
 func discover(ctx context.Context, nameplate int) ([]peerAddr, error) {
 	ctx, cancel := context.WithTimeout(ctx, lookupWindow)
 	defer cancel()
-	entries := make(chan *zeroconf.ServiceEntry, 16)
-	go zeroconf.Lookup(ctx, instanceName(nameplate), mdnsService, mdnsDomain, entries)
+	found := make(chan *zeroconf.ServiceEntry, 16)
+	lookup := func() {
+		entries := make(chan *zeroconf.ServiceEntry, 4)
+		go zeroconf.Lookup(ctx, instanceName(nameplate), mdnsService, mdnsDomain, entries)
+		for e := range entries {
+			select {
+			case found <- e:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+	go lookup()
+	retry := time.NewTicker(lookupRetry)
+	defer retry.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, fmt.Errorf("no hatch serve with code %d found on the local network (try --addr host:port)", nameplate)
-		case e, ok := <-entries:
-			if !ok {
-				return nil, fmt.Errorf("mDNS lookup ended without finding code %d", nameplate)
-			}
+		case <-retry.C:
+			go lookup()
+		case e := <-found:
 			if e == nil || len(e.AddrIPv4) == 0 {
 				continue
 			}

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `hatch pull` often failed to find `hatch serve` over Wi-Fi ("no hatch serve with code N found") because a single dropped multicast packet lost the lookup. Discovery now re-queries every second for 15s.
+
 ## [0.3.0] - 2026-09-27
 
 ### Added
